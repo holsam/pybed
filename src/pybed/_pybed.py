@@ -26,6 +26,9 @@ _T = TypeVar('_T')
 # _ROOT: directory to store generated stub bundles
 _ROOT = Path.home() / 'Library' / 'Application Support' / 'pybed'
 
+# _PLACEHOLDER_ICON: icon used when the user supplies none
+_PLACEHOLDER_ICON = Path(__file__).parent / 'assets' / 'pybed-logo.icns'
+
 # _LSREGISTER: LaunchServices registration tool
 _LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 
@@ -55,9 +58,14 @@ class Pybed:
             shutil.rmtree(bundle, ignore_errors=True)
         sys.exit(result.returncode)
 
-    # _icon_path: resolved absolute icon path, if any
-    def _icon_path(self) -> Path | None:
-        return Path(self.icon).expanduser().resolve() if self.icon else None
+    # _icon_path: resolved absolute icon path, falling back to the bundled placeholder
+    def _icon_path(self) -> Path:
+        if self.icon is None:
+            return _PLACEHOLDER_ICON
+        path = Path(self.icon).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f'icon file not found: {str(path)!r}')
+        return path
 
     # _launch: everything about the current process which launcher bakes in
     def _launch(self) -> dict[str, str]:
@@ -67,7 +75,7 @@ class Pybed:
             'entry': shlex.join(_entry()),
             'cwd': os.getcwd(),
             'path': os.environ.get('PATH', '/usr/bin:/bin'),
-            'icon_digest': hashlib.sha256(icon.read_bytes()).hexdigest() if icon else '',
+            'icon_digest': hashlib.sha256(icon.read_bytes()).hexdigest(),
         }
 
     # _fingerprint: stable hash of the definition and launch context, decides whether to rebuild
@@ -85,8 +93,7 @@ class Pybed:
             'export PYBED_ACTIVE=1',
             f'export PYBED_NAME={shlex.quote(self.name)}',
         ]
-        if self.icon:
-            lines.append('export PYBED_ICON="$(dirname "$0")/../Resources/icon.icns"')
+        lines.append('export PYBED_ICON="$(dirname "$0")/../Resources/icon.icns"')
         lines.append(f'exec {shlex.quote(launch["python"])} {launch["entry"]} "$@"')
         return '\n'.join(lines) + '\n'
 
@@ -110,16 +117,14 @@ class Pybed:
             'CFBundleDisplayName': self.name,
             'CFBundleIdentifier': self.bundle_id or f'local.pybed.{_slug(self.name)}',
             'CFBundleExecutable': 'launcher',
+            'CFBundleIconFile': 'icon',
             'CFBundlePackageType': 'APPL',
             'CFBundleVersion': '1.0',
             'CFBundleShortVersionString': '1.0',
             'NSHighResolutionCapable': True,
             'LSUIElement': not self.show_in_dock,
         }
-        icon = self._icon_path()
-        if icon:
-            to_icns(icon, resources_dir / 'icon.icns')
-            info['CFBundleIconFile'] = 'icon'
+        to_icns(self._icon_path(), resources_dir / 'icon.icns')
         (bundle / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(info))
 
         launcher = macos_dir / 'launcher'
