@@ -176,19 +176,31 @@ def _apply_runtime_identity() -> None:
     # toolkits rebuild menus on startup, focus and window changes, so re-tidy for the app's lifetime
     def _tick(_timer: object) -> None:
         _tidy_menu_bar()
+        _set_app_icon()
     NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.5, True, _tick)
+
+
+# _set_app_icon: apply PYBED_ICON as the application icon (about panel and dock)
+def _set_app_icon() -> None:
+    icon = os.environ.get('PYBED_ICON')
+    if not icon:
+        return
+    from AppKit import NSApplication, NSImage
+    NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(icon))
 
 
 # _about_target: lazily build the shared objc target (class defined once)
 def _about_target() -> object:
     global _ABOUT_TARGET
     if _ABOUT_TARGET is None:
-        from AppKit import NSApplication, NSObject
-
+        from AppKit import NSApplication, NSImage, NSObject
         class _AboutTarget(NSObject):
             def showAbout_(self, _sender: object) -> None:
-                NSApplication.sharedApplication().orderFrontStandardAboutPanel_(None)
-
+                options = {}
+                icon = os.environ.get('PYBED_ICON')
+                if icon:
+                    options['ApplicationIcon'] = NSImage.alloc().initWithContentsOfFile_(icon)
+                NSApplication.sharedApplication().orderFrontStandardAboutPanelWithOptions_(options)
         _ABOUT_TARGET = _AboutTarget.alloc().init()
     return _ABOUT_TARGET
 
