@@ -32,6 +32,9 @@ _PLACEHOLDER_ICON = Path(__file__).parent / 'assets' / 'pybed-logo.icns'
 # _LSREGISTER: LaunchServices registration tool
 _LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 
+# _about_target: objc target whose showAbout: opens the standard About panel
+_ABOUT_TARGET = None
+
 
 # Pybed: user-facing definition of the app (name, icon, etc) and how to run it
 @dataclass(frozen=True)
@@ -156,7 +159,7 @@ def _entry() -> tuple[str, ...]:
 # _apply_runtime_identity: best-effort process name fix inside the stub
 def _apply_runtime_identity() -> None:
     try:
-        from Foundation import NSBundle, NSProcessInfo
+        from Foundation import NSBundle, NSProcessInfo, NSTimer
     except ImportError:
         return
     name = os.environ.get('PYBED_NAME')
@@ -165,4 +168,49 @@ def _apply_runtime_identity() -> None:
         info['CFBundleName'] = name
         # menu bar items (About, Hide, Quit) read the process name
         NSProcessInfo.processInfo().setProcessName_(name)
-    # no NSApplication calls here
+    # toolkits rebuild menus on startup, focus and window changes, so re-tidy for the app's lifetime
+    def _tick(_timer: object) -> None:
+        _tidy_menu_bar()
+    NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.5, True, _tick)
+
+
+# _about_target: lazily build the shared objc target (class defined once)
+def _about_target() -> object:
+    global _ABOUT_TARGET
+    if _ABOUT_TARGET is None:
+        from AppKit import NSApplication, NSObject
+
+        class _AboutTarget(NSObject):
+            def showAbout_(self, _sender: object) -> None:
+                NSApplication.sharedApplication().orderFrontStandardAboutPanel_(None)
+
+        _ABOUT_TARGET = _AboutTarget.alloc().init()
+    return _ABOUT_TARGET
+
+
+# _tidy_menu_bar: keep only the app menu (drops File, Edit, Window, Help) and rebuild About <name>
+def _tidy_menu_bar() -> None:
+    try:
+        from AppKit import NSApplication, NSMenuItem
+    except ImportError:
+        return
+    app = NSApplication.sharedApplication()
+    main_menu = app.mainMenu()
+    if main_menu is None or main_menu.numberOfItems() == 0:
+        return
+    while main_menu.numberOfItems() > 1:
+        main_menu.removeItemAtIndex_(main_menu.numberOfItems() - 1)
+    app_menu = main_menu.itemAtIndex_(0).submenu()
+    # qt re-adds its own About items; drop them so only ours remains
+    for k in reversed(range(app_menu.numberOfItems())):
+        if str(app_menu.itemAtIndex_(k).title()).startswith('About'):
+            app_menu.removeItemAtIndex_(k)
+    name = os.environ.get('PYBED_NAME', 'App')
+    about = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(f'About {name}', 'showAbout:', '')
+    about.setTarget_(_about_target())
+    about.setEnabled_(True)
+    about.setHidden_(False)
+    sep = NSMenuItem.separatorItem()
+    sep.setHidden_(False)
+    app_menu.insertItem_atIndex_(about, 0)
+    app_menu.insertItem_atIndex_(sep, 1)
