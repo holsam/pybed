@@ -1,0 +1,163 @@
+'''
+pybed: Pybed dataclass definition and run entry point
+'''
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TypeVar
+
+from pybed._icon import to_icns
+
+_T = TypeVar('_T')
+
+
+# _ROOT: directory to store generated stub bundles
+_ROOT = Path.home() / 'Library' / 'Application Support' / 'pybed'
+
+# _LSREGISTER: LaunchServices registration tool
+_LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+
+
+# Pybed: user-facing definition of the app (name, icon, etc) and how to run it
+@dataclass(frozen=True)
+class Pybed:
+    name: str
+    icon: str | os.PathLike[str] | None = None
+    bundle_id: str | None = None
+    show_in_dock: bool = True  # False sets LSUIElement (no dock icon or menu bar)
+    keep_bundle: bool = True  # False deletes the bundle on exit
+
+    # run: call main directly off macOS or inside the stub, otherwise relaunch via the stub
+    def run(self, main: Callable[[], _T]) -> _T | None:
+        if sys.platform != 'darwin':
+            return main()
+        if os.environ.get('PYBED_ACTIVE'):
+            _apply_runtime_identity()
+            return main()
+
+        _ROOT.mkdir(parents=True, exist_ok=True)
+        bundle = self._build()
+        result = subprocess.run(['open', '-W', '-n', str(bundle), '--args', *sys.argv[1:]], check=False)
+        if not self.keep_bundle:
+            subprocess.run([_LSREGISTER, '-u', str(bundle)], capture_output=True, check=False)
+            shutil.rmtree(bundle, ignore_errors=True)
+        sys.exit(result.returncode)
+
+    # _icon_path: resolved absolute icon path, if any
+    def _icon_path(self) -> Path | None:
+        return Path(self.icon).expanduser().resolve() if self.icon else None
+
+    # _launch: everything about the current process which launcher bakes in
+    def _launch(self) -> dict[str, str]:
+        icon = self._icon_path()
+        return {
+            'python': sys.executable,
+            'entry': shlex.join(_entry()),
+            'cwd': os.getcwd(),
+            'path': os.environ.get('PATH', '/usr/bin:/bin'),
+            'icon_digest': hashlib.sha256(icon.read_bytes()).hexdigest() if icon else '',
+        }
+
+    # _fingerprint: stable hash of the definition and launch context, decides whether to rebuild
+    def _fingerprint(self, launch: dict[str, str]) -> str:
+        fields = {k: str(v) for k, v in asdict(self).items()}
+        payload = json.dumps([fields, launch], sort_keys=True).encode()
+        return hashlib.sha256(payload).hexdigest()
+
+    # _launcher_script: shell script used as the bundle executable
+    def _launcher_script(self, launch: dict[str, str]) -> str:
+        lines = [
+            '#!/bin/sh',
+            f'cd {shlex.quote(launch["cwd"])} || exit 1',
+            f'export PATH={shlex.quote(launch["path"])}',
+            'export PYBED_ACTIVE=1',
+            f'export PYBED_NAME={shlex.quote(self.name)}',
+        ]
+        if self.icon:
+            lines.append('export PYBED_ICON="$(dirname "$0")/../Resources/icon.icns"')
+        lines.append(f'exec {shlex.quote(launch["python"])} {launch["entry"]} "$@"')
+        return '\n'.join(lines) + '\n'
+
+    # _build: create (or reuse) the stub bundle under _ROOT and return its path
+    def _build(self) -> Path:
+        bundle = _ROOT / f'{self.name}.app'
+        stamp = bundle / 'Contents' / 'Resources' / 'pybed.json'
+        launch = self._launch()
+        fingerprint = self._fingerprint(launch)
+        if stamp.exists() and json.loads(stamp.read_text()).get('fingerprint') == fingerprint:
+            return bundle
+
+        shutil.rmtree(bundle, ignore_errors=True)
+        macos_dir = bundle / 'Contents' / 'MacOS'
+        resources_dir = bundle / 'Contents' / 'Resources'
+        macos_dir.mkdir(parents=True)
+        resources_dir.mkdir(parents=True)
+
+        info: dict[str, object] = {
+            'CFBundleName': self.name,
+            'CFBundleDisplayName': self.name,
+            'CFBundleIdentifier': self.bundle_id or f'local.pybed.{_slug(self.name)}',
+            'CFBundleExecutable': 'launcher',
+            'CFBundlePackageType': 'APPL',
+            'CFBundleVersion': '1.0',
+            'CFBundleShortVersionString': '1.0',
+            'NSHighResolutionCapable': True,
+            'LSUIElement': not self.show_in_dock,
+        }
+        icon = self._icon_path()
+        if icon:
+            to_icns(icon, resources_dir / 'icon.icns')
+            info['CFBundleIconFile'] = 'icon'
+        (bundle / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(info))
+
+        launcher = macos_dir / 'launcher'
+        launcher.write_text(self._launcher_script(launch))
+        launcher.chmod(0o755)
+        stamp.write_text(json.dumps({'fingerprint': fingerprint}))
+
+        # apply ad-hoc signature (Apple Silicon refuses unsigned code)
+        if shutil.which('codesign'):
+            subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(bundle)], check=True, capture_output=True)
+        return bundle
+
+
+# _slug: lowercase identifier-safe version of a name
+def _slug(name: str) -> str:
+    return re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-') or 'app'
+
+
+# _entry: how to re-run the current program (module or script path)
+def _entry() -> tuple[str, ...]:
+    spec = getattr(sys.modules['__main__'], '__spec__', None)
+    if spec is not None and spec.name:
+        module = spec.name
+        module = module.removesuffix('.__main__')
+        return ('-m', module)
+    return (str(Path(sys.argv[0]).resolve()),)
+
+
+# _apply_runtime_identity: best-effort process name fix inside the stub
+def _apply_runtime_identity() -> None:
+    try:
+        from Foundation import NSBundle, NSProcessInfo
+    except ImportError:
+        return
+    name = os.environ.get('PYBED_NAME')
+    if name:
+        info = NSBundle.mainBundle().infoDictionary()
+        info['CFBundleName'] = name
+        # menu bar items (About, Hide, Quit) read the process name
+        NSProcessInfo.processInfo().setProcessName_(name)
+    # no NSApplication calls here
