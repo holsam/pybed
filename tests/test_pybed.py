@@ -85,3 +85,12 @@ def test_keep_menus_in_launcher() -> None:
     script = app._launcher_script(app._launch())
     assert 'export PYBED_KEEP_MENUS=' in script
     assert '"Window"' in script and '"Help"' in script
+
+# test_about_in_launcher: about_text and version reach the child process via the launcher script
+def test_about_in_launcher() -> None:
+    app = Pybed(name='Demo', about_text='Made with pybed', version='1.2.3')
+    script = app._launcher_script(app._launch())
+    assert "export PYBED_ABOUT_TEXT='Made with pybed'" in script
+    assert "export PYBED_VERSION=1.2.3" in script
+    default = Pybed(name='Demo')._launcher_script(Pybed(name='Demo')._launch())
+    assert "export PYBED_ABOUT_TEXT=''" in default

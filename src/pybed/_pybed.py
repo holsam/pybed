@@ -48,6 +48,8 @@ class Pybed:
     show_in_dock: bool = True  # False sets LSUIElement (no dock icon or menu bar)
     keep_bundle: bool = True  # False deletes the bundle on exit
     keep_menus: tuple[str, ...] = ()  # standard menu titles to keep, e.g. ('Window', 'Help')
+    about_text: str | None = None  # shown as credits in the About panel
+    version: str | None = None  # shown as the version in the About panel
 
     # run: call main directly off macOS or inside the stub, otherwise relaunch via the stub
     def run(self, main: Callable[[], _T]) -> _T | None:
@@ -100,6 +102,8 @@ class Pybed:
             'export PYBED_ACTIVE=1',
             f'export PYBED_NAME={shlex.quote(self.name)}',
             f'export PYBED_KEEP_MENUS={shlex.quote(json.dumps(list(self.keep_menus)))}',
+            f'export PYBED_ABOUT_TEXT={shlex.quote(self.about_text or "")}',
+            f'export PYBED_VERSION={shlex.quote(self.version or "")}',
         ]
         lines.append('export PYBED_ICON="$(dirname "$0")/../Resources/icon.icns"')
         lines.append(f'exec {shlex.quote(launch["python"])} {launch["entry"]} "$@"')
@@ -193,13 +197,17 @@ def _set_app_icon() -> None:
 def _about_target() -> object:
     global _ABOUT_TARGET
     if _ABOUT_TARGET is None:
-        from AppKit import NSApplication, NSImage, NSObject
+        from AppKit import NSApplication, NSAttributedString, NSImage, NSObject
         class _AboutTarget(NSObject):
             def showAbout_(self, _sender: object) -> None:
-                options = {}
+                options: dict[str, object] ={}
                 icon = os.environ.get('PYBED_ICON')
                 if icon:
                     options['ApplicationIcon'] = NSImage.alloc().initWithContentsOfFile_(icon)
+                if text := os.environ.get('PYBED_ABOUT_TEXT'):
+                    options['Credits'] = NSAttributedString.alloc().initWithString_(text)
+                if version := os.environ.get('PYBED_VERSION'):
+                    options['ApplicationVersion'] = version
                 NSApplication.sharedApplication().orderFrontStandardAboutPanelWithOptions_(options)
         _ABOUT_TARGET = _AboutTarget.alloc().init()
     return _ABOUT_TARGET
