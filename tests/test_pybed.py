@@ -69,3 +69,19 @@ def test_launch_context() -> None:
     launch = Pybed(name='Demo')._launch()
     assert set(launch) == {'python', 'entry', 'cwd', 'path', 'icon_digest'}
     assert launch['icon_digest'] == hashlib.sha256(_PLACEHOLDER_ICON.read_bytes()).hexdigest()
+
+# test_removable_menus: standard titles go unless kept, app menu and user menus always stay
+def test_removable_menus() -> None:
+    from pybed._pybed import _removable_menus
+
+    titles = ['Demo', 'File', 'Edit', 'View', 'Window', 'Help', 'Tools']
+    assert _removable_menus(titles, set()) == [1, 2, 3, 4, 5]
+    assert _removable_menus(titles, {'Window', 'Help'}) == [1, 2, 3]
+    assert _removable_menus(['Demo'], set()) == []
+
+# test_keep_menus_in_launcher: keep_menus reaches the child process via the launcher script
+def test_keep_menus_in_launcher() -> None:
+    app = Pybed(name='Demo', keep_menus=('Window', 'Help'))
+    script = app._launcher_script(app._launch())
+    assert 'export PYBED_KEEP_MENUS=' in script
+    assert '"Window"' in script and '"Help"' in script

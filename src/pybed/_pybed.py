@@ -35,6 +35,9 @@ _LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/Laun
 # _about_target: objc target whose showAbout: opens the standard About panel
 _ABOUT_TARGET = None
 
+# _STANDARD_MENUS: default top-level menu titles stripped unless listed in keep_menus
+_STANDARD_MENUS = ('File', 'Edit', 'Format', 'View', 'Window', 'Help')
+
 
 # Pybed: user-facing definition of the app (name, icon, etc) and how to run it
 @dataclass(frozen=True)
@@ -44,6 +47,7 @@ class Pybed:
     bundle_id: str | None = None
     show_in_dock: bool = True  # False sets LSUIElement (no dock icon or menu bar)
     keep_bundle: bool = True  # False deletes the bundle on exit
+    keep_menus: tuple[str, ...] = ()  # standard menu titles to keep, e.g. ('Window', 'Help')
 
     # run: call main directly off macOS or inside the stub, otherwise relaunch via the stub
     def run(self, main: Callable[[], _T]) -> _T | None:
@@ -95,6 +99,7 @@ class Pybed:
             f'export PATH={shlex.quote(launch["path"])}',
             'export PYBED_ACTIVE=1',
             f'export PYBED_NAME={shlex.quote(self.name)}',
+            f'export PYBED_KEEP_MENUS={shlex.quote(json.dumps(list(self.keep_menus)))}',
         ]
         lines.append('export PYBED_ICON="$(dirname "$0")/../Resources/icon.icns"')
         lines.append(f'exec {shlex.quote(launch["python"])} {launch["entry"]} "$@"')
@@ -188,7 +193,12 @@ def _about_target() -> object:
     return _ABOUT_TARGET
 
 
-# _tidy_menu_bar: keep only the app menu (drops File, Edit, Window, Help) and rebuild About <name>
+# _removable_menus: indices of top-level menus to drop; index 0 (app menu) is never removed
+def _removable_menus(titles: list[str], keep: set[str]) -> list[int]:
+    return [i for i, title in enumerate(titles) if i > 0 and title in _STANDARD_MENUS and title not in keep]
+
+
+# _tidy_menu_bar: drop standard top-level menus (unless kept), rebuild About <name>, and ignore user-added menus
 def _tidy_menu_bar() -> None:
     try:
         from AppKit import NSApplication, NSMenuItem
@@ -198,8 +208,10 @@ def _tidy_menu_bar() -> None:
     main_menu = app.mainMenu()
     if main_menu is None or main_menu.numberOfItems() == 0:
         return
-    while main_menu.numberOfItems() > 1:
-        main_menu.removeItemAtIndex_(main_menu.numberOfItems() - 1)
+    titles = [str(main_menu.itemAtIndex_(i).title()) for i in range(main_menu.numberOfItems())]
+    keep = set(json.loads(os.environ.get('PYBED_KEEP_MENUS', '[]')))
+    for i in reversed(_removable_menus(titles, keep)):
+        main_menu.removeItemAtIndex_(i)
     app_menu = main_menu.itemAtIndex_(0).submenu()
     # qt re-adds its own About items; drop them so only ours remains
     for k in reversed(range(app_menu.numberOfItems())):
